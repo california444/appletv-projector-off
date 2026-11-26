@@ -36,6 +36,7 @@ WAKE_WAIT = float(env("WAKE_WAIT", "3"))              # Sekunden nach dem Aufwec
 OFF_DELAY = float(env("OFF_DELAY", "20"))             # Sekunden Wartezeit nach "Off"
 POLL_INTERVAL = float(env("POLL_INTERVAL", "10"))     # Sekunden zwischen Statusabfragen
 RECONNECT_DELAY = float(env("RECONNECT_DELAY", "30")) # Sekunden bis zum Neuverbinden
+RESYNC_INTERVAL = float(env("RESYNC_INTERVAL", "300")) # Sekunden bis zum geplanten Neuverbinden
 DRY_RUN = env("DRY_RUN", "false").lower() in ("1", "true", "yes")
 ATV_CEC_NAME = env("ATV_CEC_NAME", "Apple TV")        # CEC-Name in dumpsys hdmi_control
 # Activities, die einen Eingang anzeigen (Regex). Alles andere gilt als App.
@@ -148,7 +149,17 @@ async def shows_apple_tv():
     rc, out = await adb("-s", PROJECTOR, "shell", "dumpsys", "activity", "activities")
     resumed = re.search(r"mResumedActivity: ActivityRecord\{\S+ \S+ (\S+)", out)
     if rc != 0 or not resumed:
-        return None, "Vordergrund-Activity nicht lesbar"
+        # Diagnose: Was meldet der Projektor stattdessen, z. B. nachdem das
+        # CEC-Standby des Apple TV das Display abgeschaltet hat?
+        _, out_win = await adb("-s", PROJECTOR, "shell", "dumpsys", "window")
+        lines = dict.fromkeys(
+            line.strip() for line in (out + "\n" + out_win).splitlines()
+            if re.search(r"ResumedActivity|mFocusedApp|mLastPausedActivity|mCurrentFocus",
+                         line)
+        )
+        return None, (f"Vordergrund-Activity nicht lesbar; RoutingPath {routing.group(1)}, "
+                      f"Apple TV {atv.group(1)}; "
+                      f"{' | '.join(list(lines)[:8]) or 'keine passenden Zeilen'}")
 
     activity = resumed.group(1)
     info = (f"RoutingPath {routing.group(1)}, Apple TV {atv.group(1)}, "
@@ -270,8 +281,13 @@ async def run():
     )
     log.info("Image-Revision: %s", os.environ.get("APP_REVISION") or "unbekannt")
 
+    resync = False  # letzte Verbindung planmäßig beendet (RESYNC_INTERVAL)
     while not stop.is_set():
         atv = None
+        # Planmäßiges Neuverbinden nur im DEBUG-Log, sonst alle paar Minuten
+        # "Credentials …" und "Verbunden mit …"
+        connect_level = logging.DEBUG if resync else logging.INFO
+        resync = False
         try:
             # Bei jedem Verbindungsversuch neu laden, damit ein Pairing, das nach
             # dem Start des Daemons erfolgt ist, ohne Neustart übernommen wird.
@@ -288,7 +304,7 @@ async def run():
                 f"{s.protocol.name}={'ja' if s.credentials else 'nein'}"
                 for s in confs[0].services
             )
-            log.info("Credentials aus %s: %s", storage, creds)
+            log.log(connect_level, "Credentials aus %s: %s", storage, creds)
 
             atv = await pyatv.connect(confs[0], loop, storage=storage)
             if not atv.features.in_state(FeatureState.Available, FeatureName.PowerState):
@@ -300,11 +316,19 @@ async def run():
             watcher.lost.clear()
             atv.listener = watcher
             atv.power.listener = watcher
-            log.info("Verbunden mit %s", confs[0].name)
+            log.log(connect_level, "Verbunden mit %s", confs[0].name)
             last_error = None
 
+            # power_state ist nur der zuletzt per Push gemeldete Wert. Reißt die
+            # Verbindung still ab, bleibt er stehen. Deshalb regelmäßig neu
+            # verbinden: Dabei wird der echte Status gelesen. watcher.state
+            # bleibt erhalten, ein verpasstes On -> Off wird also nachgeholt.
+            deadline = loop.time() + RESYNC_INTERVAL
             while not stop.is_set() and not watcher.lost.is_set():
                 watcher.handle(atv.power.power_state, "poll")
+                if loop.time() >= deadline:
+                    resync = True
+                    break
                 await sleep_or_stop(stop, POLL_INTERVAL)
 
         except Exception as exc:  # noqa: BLE001
@@ -318,7 +342,7 @@ async def run():
             if atv:
                 await close_atv(atv)
 
-        if not stop.is_set():
+        if not stop.is_set() and not resync:
             await sleep_or_stop(stop, RECONNECT_DELAY)
 
     log.info("Beendet")

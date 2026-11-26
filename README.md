@@ -10,7 +10,10 @@ Cinema Pro (FengOS) auf einem Raspberry Pi 5 mit Docker und Portainer.
 
 1. Der Daemon hält über [pyatv](https://pyatv.dev) eine Verbindung zum Apple TV und liest
    den Power-Status. Er fragt alle `POLL_INTERVAL` Sekunden ab und nimmt zusätzlich
-   Push-Meldungen an, soweit das Apple TV welche schickt.
+   Push-Meldungen an, soweit das Apple TV welche schickt. Die Abfrage liest nur den
+   zuletzt gemeldeten Wert. Reißt die Verbindung unbemerkt ab, bleibt dieser stehen.
+   Deshalb verbindet sich der Daemon alle `RESYNC_INTERVAL` Sekunden neu und liest
+   dabei den echten Status. Ein verpasster Wechsel **An → Aus** wird so nachgeholt.
 2. Beim Wechsel **An → Aus** wartet er `OFF_DELAY` Sekunden. Wird das Apple TV in dieser
    Zeit wieder eingeschaltet, bricht er ab.
 3. Danach baut er die ADB-Verbindung zum Projektor neu auf und sendet `OFF_KEYCODE`.
@@ -178,6 +181,7 @@ In Portainer: Stack öffnen, „Update the stack“ mit „Re-pull image“.
 | `OFF_DELAY` | `20` | Sekunden Wartezeit nach „Aus“ |
 | `POLL_INTERVAL` | `10` | Sekunden zwischen den Statusabfragen |
 | `RECONNECT_DELAY` | `30` | Wartezeit nach Verbindungsverlust zum Apple TV |
+| `RESYNC_INTERVAL` | `300` | Sekunden bis zum geplanten Neuverbinden (holt verpasste Statuswechsel nach) |
 | `DRY_RUN` | `false` | `true` = nur protokollieren |
 | `ATV_CEC_NAME` | `Apple TV` | CEC-Name des Apple TV in `dumpsys hdmi_control` |
 | `INPUT_ACTIVITIES` | `com\.formovie\.tvinput/\|InternalTvActivity` | Regex für Activities, die einen Eingang zeigen |
@@ -193,7 +197,7 @@ In Portainer: Stack öffnen, „Update the stack“ mit „Re-pull image“.
 | `Projektor per ADB nicht erreichbar … unauthorized` | Die Freigabe für den Container fehlt → Schritt 3 |
 | `Projektor per ADB nicht erreichbar … refused` | ADB ist am Projektor aus oder der Projektor ist schon aus |
 | `Projektor zeigt nicht das Apple TV … – bleibt an` | Gewollt: andere Quelle oder App aktiv. Steht dort fälschlich eine Eingangs-Activity, `INPUT_ACTIVITIES` ergänzen |
-| `Aktive Quelle nicht bestimmbar … – schalte trotzdem aus` | Apple TV fehlt in der CEC-Liste (Name prüfen → `ATV_CEC_NAME`) oder `dumpsys` liefert nichts |
+| `Aktive Quelle nicht bestimmbar … – schalte trotzdem aus` | Apple TV fehlt in der CEC-Liste (Name prüfen → `ATV_CEC_NAME`) oder `dumpsys` liefert nichts. Bei „Vordergrund-Activity nicht lesbar“ stehen dahinter die gelesenen Werte zur Diagnose |
 
 ## Hinweise
 
