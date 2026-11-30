@@ -147,7 +147,9 @@ async def shows_apple_tv():
                       f"RoutingPath: {routing.group(1) if routing else 'fehlt'}")
 
     rc, out = await adb("-s", PROJECTOR, "shell", "dumpsys", "activity", "activities")
-    resumed = re.search(r"mResumedActivity: ActivityRecord\{\S+ \S+ (\S+)", out)
+    # Bei eingeschaltetem Display "mResumedActivity: …", nach dem CEC-Standby
+    # (Display aus) nur "ResumedActivity: …"
+    resumed = re.search(r"\bm?ResumedActivity: ActivityRecord\{\S+ \S+ (\S+)", out)
     if rc != 0 or not resumed:
         # Diagnose: Was meldet der Projektor stattdessen, z. B. nachdem das
         # CEC-Standby des Apple TV das Display abgeschaltet hat?
